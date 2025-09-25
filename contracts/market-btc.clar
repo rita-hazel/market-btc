@@ -87,3 +87,109 @@
     (ok (map-set Brands tx-sender brand-data))
   )
 )
+
+;; Verify a brand (owner only)
+(define-public (verify-brand (brand principal))
+  (if (is-eq tx-sender contract-owner)
+    (let ((brand-data (unwrap! (map-get? Brands brand) (err err-not-brand-owner))))
+      (ok (map-set Brands brand (merge brand-data { verified: true })))
+    )
+    (err err-owner-only)
+  )
+)
+
+;; Direct Sale Functions
+
+;; List a new product
+(define-public (list-product
+    (name (string-ascii 100))
+    (description (string-ascii 500))
+    (price uint)
+  )
+  (let (
+      (brand (unwrap! (map-get? Brands tx-sender) (err err-not-brand-owner)))
+      (product-id (+ (var-get product-counter) u1))
+    )
+    (if (> price u0)
+      (begin
+        (var-set product-counter product-id)
+        (ok (map-set Products product-id {
+          brand: tx-sender,
+          name: name,
+          description: description,
+          price: price,
+          available: true,
+          created-at: stacks-block-height,
+          is-auction: false,
+        }))
+      )
+      (err err-invalid-price)
+    )
+  )
+)
+
+;; Purchase a product
+(define-public (purchase-product (product-id uint))
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (price (get price product))
+      (brand (get brand product))
+      (fee (/ (* price (var-get platform-fee)) u1000))
+    )
+    (asserts! (get available product) (err err-listing-not-found))
+    (asserts! (not (get is-auction product)) (err err-no-active-auction))
+    (asserts! (>= (stx-get-balance tx-sender) price) (err err-insufficient-funds))
+
+    ;; Transfer platform fee
+    (unwrap! (stx-transfer? fee tx-sender contract-owner)
+      (err err-insufficient-funds)
+    )
+    ;; Transfer payment to brand
+    (unwrap! (stx-transfer? (- price fee) tx-sender brand)
+      (err err-insufficient-funds)
+    )
+    ;; Update product availability
+    (map-set Products product-id (merge product { available: false }))
+    (ok true)
+  )
+)
+
+;; Auction Functions
+
+;; Create auction for a product
+(define-public (create-auction
+    (name (string-ascii 100))
+    (description (string-ascii 500))
+    (min-price uint)
+    (duration uint)
+  )
+  (let (
+      (brand (unwrap! (map-get? Brands tx-sender) (err err-not-brand-owner)))
+      (product-id (+ (var-get product-counter) u1))
+      (end-block (+ stacks-block-height duration))
+    )
+    (asserts! (>= duration u10) (err err-invalid-duration))
+    (asserts! (> min-price u0) (err err-invalid-price))
+
+    (begin
+      (var-set product-counter product-id)
+      (map-set Products product-id {
+        brand: tx-sender,
+        name: name,
+        description: description,
+        price: min-price,
+        available: true,
+        created-at: stacks-block-height,
+        is-auction: true,
+      })
+      (map-set Auctions product-id {
+        end-block: end-block,
+        min-price: min-price,
+        highest-bid: u0,
+        highest-bidder: none,
+        is-active: true,
+      })
+      (ok true)
+    )
+  )
+)
