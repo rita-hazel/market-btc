@@ -193,3 +193,81 @@
     )
   )
 )
+
+;; Place bid on auction
+(define-public (place-bid
+    (product-id uint)
+    (bid-amount uint)
+  )
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (auction (unwrap! (map-get? Auctions product-id) (err err-no-active-auction)))
+    )
+    (asserts! (get is-active auction) (err err-auction-ended))
+    (asserts! (<= stacks-block-height (get end-block auction))
+      (err err-auction-ended)
+    )
+    (asserts! (>= bid-amount (get min-price auction)) (err err-bid-too-low))
+    (asserts! (> bid-amount (get highest-bid auction)) (err err-bid-too-low))
+    (asserts! (>= (stx-get-balance tx-sender) bid-amount)
+      (err err-insufficient-funds)
+    )
+
+    ;; Return funds to previous bidder if exists
+    (match (get highest-bidder auction)
+      prev-bidder (unwrap!
+        (stx-transfer? (get highest-bid auction) contract-owner prev-bidder)
+        (err err-insufficient-funds)
+      )
+      true
+    )
+
+    ;; Accept new bid
+    (unwrap! (stx-transfer? bid-amount tx-sender contract-owner)
+      (err err-insufficient-funds)
+    )
+
+    ;; Update auction
+    (ok (map-set Auctions product-id
+      (merge auction {
+        highest-bid: bid-amount,
+        highest-bidder: (some tx-sender),
+      })
+    ))
+  )
+)
+
+;; End auction
+(define-public (end-auction (product-id uint))
+  (let (
+      (product (unwrap! (map-get? Products product-id) (err err-listing-not-found)))
+      (auction (unwrap! (map-get? Auctions product-id) (err err-no-active-auction)))
+      (brand (get brand product))
+    )
+    (asserts! (get is-active auction) (err err-auction-ended))
+    (asserts! (>= stacks-block-height (get end-block auction))
+      (err err-auction-ended)
+    )
+
+    (match (get highest-bidder auction)
+      winner (let (
+          (bid-amount (get highest-bid auction))
+          (fee (/ (* bid-amount (var-get platform-fee)) u1000))
+        )
+        ;; Transfer platform fee
+        (unwrap! (stx-transfer? fee contract-owner contract-owner)
+          (err err-insufficient-funds)
+        )
+        ;; Transfer payment to brand
+        (unwrap! (stx-transfer? (- bid-amount fee) contract-owner brand)
+          (err err-insufficient-funds)
+        )
+        ;; Update product status
+        (map-set Products product-id (merge product { available: false }))
+        ;; Close auction
+        (ok (map-set Auctions product-id (merge auction { is-active: false })))
+      )
+      (err err-no-active-auction)
+    )
+  )
+)
